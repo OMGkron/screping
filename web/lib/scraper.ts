@@ -1,37 +1,58 @@
-// Backend scraper jalan di Render free tier. Service free di Render "tidur" setelah
-// ~15 menit tanpa request, dan butuh 30-60+ detik untuk bangun lagi (image Playwright
-// cukup besar). Helper ini membangunkan backend dulu lewat /health sebelum request asli.
+// Scraper dijalankan di GitHub Actions (workflow .github/workflows/scrape.yml).
+// Website memicunya lewat GitHub API, lalu memantau status di tabel Supabase `scrape_jobs`.
 
-export function getScraperUrl(): string | null {
-  const url = process.env.SCRAPER_API_URL?.trim();
-  if (!url) return null;
-  return url.replace(/\/+$/, "");
+const WORKFLOW_FILE = "scrape.yml";
+
+export type GithubConfig = { token: string; repo: string; ref: string };
+
+export function getGithubConfig(): GithubConfig | null {
+  const token = process.env.GITHUB_TOKEN?.trim();
+  if (!token) return null;
+  return {
+    token,
+    repo: process.env.GITHUB_REPO?.trim() || "OMGkron/screping",
+    ref: process.env.GITHUB_REF?.trim() || "main",
+  };
 }
 
-export type WakeResult =
-  | { ok: true; waitedMs: number }
-  | { ok: false; reason: string };
+function headers(token: string) {
+  return {
+    Accept: "application/vnd.github+json",
+    Authorization: `Bearer ${token}`,
+    "X-GitHub-Api-Version": "2022-11-28",
+    "User-Agent": "business-data-scraper",
+  };
+}
 
-export async function wakeScraper(baseUrl: string, budgetMs = 50000): Promise<WakeResult> {
-  const start = Date.now();
-  let lastError = "tidak ada respons";
-
-  while (Date.now() - start < budgetMs) {
-    const remaining = budgetMs - (Date.now() - start);
-    try {
-      const res = await fetch(`${baseUrl}/health`, {
-        cache: "no-store",
-        signal: AbortSignal.timeout(Math.min(20000, remaining)),
-      });
-      if (res.ok) return { ok: true, waitedMs: Date.now() - start };
-      lastError = `HTTP ${res.status}`;
-      // 404 artinya URL salah / service tidak ada, tidak perlu ditunggu.
-      if (res.status === 404) break;
-    } catch (e) {
-      lastError = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+export async function dispatchScrape(
+  cfg: GithubConfig,
+  query: string,
+  limit: number
+): Promise<{ ok: true } | { ok: false; status: number; message: string }> {
+  const res = await fetch(
+    `https://api.github.com/repos/${cfg.repo}/actions/workflows/${WORKFLOW_FILE}/dispatches`,
+    {
+      method: "POST",
+      headers: { ...headers(cfg.token), "Content-Type": "application/json" },
+      body: JSON.stringify({ ref: cfg.ref, inputs: { query, limit: String(limit) } }),
+      signal: AbortSignal.timeout(15000),
     }
-    await new Promise((r) => setTimeout(r, 3000));
-  }
+  );
+  if (res.ok) return { ok: true };
+  const body = await res.json().catch(() => ({}));
+  return { ok: false, status: res.status, message: body.message ?? res.statusText };
+}
 
-  return { ok: false, reason: lastError };
+export async function checkWorkflow(cfg: GithubConfig): Promise<{ ok: boolean; reason?: string }> {
+  try {
+    const res = await fetch(
+      `https://api.github.com/repos/${cfg.repo}/actions/workflows/${WORKFLOW_FILE}`,
+      { headers: headers(cfg.token), cache: "no-store", signal: AbortSignal.timeout(10000) }
+    );
+    if (res.ok) return { ok: true };
+    const body = await res.json().catch(() => ({}));
+    return { ok: false, reason: `HTTP ${res.status}: ${body.message ?? res.statusText}` };
+  } catch (e) {
+    return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+  }
 }

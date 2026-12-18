@@ -38,7 +38,7 @@ export default function Home() {
     setActiveQuery(q);
   }
 
-  async function pollStatus(q: string, l: number) {
+  async function pollStatus(q: string, l: number, since: string) {
     // Nunggu sampai ~2x estimasi waktu (minimal 10 menit), baru berhenti mantau di browser.
     // Proses di backend TIDAK ikut berhenti walau browser sudah nyerah nunggu.
     const maxAttempts = Math.max(120, Math.ceil((estimateTotalSeconds(l) * 2) / 5));
@@ -47,7 +47,9 @@ export default function Home() {
       await new Promise((r) => setTimeout(r, 5000));
       setElapsedSeconds((attempt + 1) * 5);
 
-      const res = await fetch(`/api/scrape/status?query=${encodeURIComponent(q)}`);
+      const res = await fetch(
+        `/api/scrape/status?query=${encodeURIComponent(q)}&since=${encodeURIComponent(since)}`
+      );
       const status = await res.json();
 
       if (status.status === "done") {
@@ -62,7 +64,11 @@ export default function Home() {
         setProgress(null);
         return;
       }
-      setProgress(`Masih scraping, mohon tunggu... (sudah ${(attempt + 1) * 5} detik)`);
+      setProgress(
+        status.status === "running"
+          ? `Masih scraping, mohon tunggu... (sudah ${(attempt + 1) * 5} detik)`
+          : `Menyiapkan mesin scraper di GitHub Actions... (sudah ${(attempt + 1) * 5} detik)`
+      );
     }
 
     // Browser berhenti mantau, tapi proses di server kemungkinan masih jalan.
@@ -74,7 +80,7 @@ export default function Home() {
 
   // Estimasi kasar total waktu (detik) berdasarkan limit, cuma untuk menggerakkan progress bar.
   function estimateTotalSeconds(l: number) {
-    return 60 + l * 6;
+    return 120 + l * 6;
   }
 
   async function handleScrape(e: React.FormEvent) {
@@ -102,7 +108,7 @@ export default function Home() {
         return;
       }
 
-      await pollStatus(query, limit);
+      await pollStatus(data.query ?? query, limit, data.started_at ?? new Date().toISOString());
     } catch {
       setError("Gagal menghubungi server.");
       setProgress(null);

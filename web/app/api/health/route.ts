@@ -1,21 +1,24 @@
 import { NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
-import { getScraperUrl, wakeScraper } from "@/lib/scraper";
+import { checkWorkflow, getGithubConfig } from "@/lib/scraper";
 
-export const maxDuration = 60;
 export const dynamic = "force-dynamic";
 
-// Cek cepat dari browser: buka /api/health untuk melihat koneksi ke Supabase dan scraper backend.
+// Buka /api/health untuk melihat koneksi ke Supabase dan ke GitHub Actions.
 export async function GET() {
-  const scraperUrl = getScraperUrl();
-  const scraper = scraperUrl
-    ? await wakeScraper(scraperUrl)
-    : { ok: false as const, reason: "SCRAPER_API_URL belum di-set" };
+  const cfg = getGithubConfig();
+  const github = cfg ? await checkWorkflow(cfg) : { ok: false, reason: "GITHUB_TOKEN belum di-set" };
 
-  const { error } = await supabase.from("businesses").select("id", { head: true, count: "exact" });
+  const [biz, jobs] = await Promise.all([
+    supabase.from("businesses").select("id", { head: true, count: "exact" }),
+    supabase.from("scrape_jobs").select("query", { head: true, count: "exact" }),
+  ]);
 
   return NextResponse.json({
-    supabase: error ? { ok: false, reason: error.message } : { ok: true },
-    scraper: { ...scraper, url_set: Boolean(scraperUrl) },
+    supabase: biz.error ? { ok: false, reason: biz.error.message } : { ok: true },
+    scrape_jobs_table: jobs.error
+      ? { ok: false, reason: `${jobs.error.message} (jalankan supabase_schema.sql)` }
+      : { ok: true },
+    github_actions: { ...github, repo: cfg?.repo, ref: cfg?.ref },
   });
 }
