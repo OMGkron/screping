@@ -24,3 +24,19 @@ drop policy if exists "Allow public read access" on businesses;
 create policy "Allow public read access" on businesses
   for select
   using (true);
+
+-- Status job scraping (ditulis GitHub Actions lewat service_role, dibaca website lewat anon key).
+create table if not exists scrape_jobs (
+  query text primary key,
+  status text not null,
+  count integer not null default 0,
+  error text,
+  updated_at timestamptz not null default now()
+);
+
+alter table scrape_jobs enable row level security;
+
+drop policy if exists "Allow public read access" on scrape_jobs;
+create policy "Allow public read access" on scrape_jobs
+  for select
+  using (true);
