@@ -14,7 +14,10 @@ USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTM
 
 
 def build_url(query: str) -> str:
-    return f"https://www.google.com/maps/search/{quote_plus(query)}"
+    # hl=id&gl=id: minta hasil untuk wilayah Indonesia. Tanpa ini, dari server di luar negeri
+    # (misal GitHub Actions) Google memperbesar peta ke satu titik kecil dan hanya memberi
+    # beberapa tempat, sementara dari IP Indonesia hasilnya puluhan.
+    return f"https://www.google.com/maps/search/{quote_plus(query)}?hl=id&gl=id"
 
 
 def clean_text(text: str) -> str:
@@ -60,13 +63,16 @@ async def scrape_google_maps(
                 await asyncio.sleep(4.5)
 
                 jumlah_sekarang = await kartu.count()
+                print(f"[scroll] {jumlah_sekarang} tempat terlihat", flush=True)
 
                 if jumlah_sekarang >= limit:
+                    print("[scroll] berhenti: limit tercapai", flush=True)
                     break
 
                 if jumlah_sekarang == jumlah_sebelumnya:
                     stagnan += 1
                     if stagnan >= 3:
+                        print("[scroll] berhenti: jumlah tidak bertambah 3x berturut-turut", flush=True)
                         break
                 else:
                     stagnan = 0
@@ -81,7 +87,9 @@ async def scrape_google_maps(
                 if link and link not in link_unik:
                     link_unik.append(link)
 
+            print(f"[scroll] {len(link_unik)} link unik ditemukan", flush=True)
             daftar_data = []
+            dilewati = {"tutup permanen": 0, "error": 0}
 
             for i, url_tempat in enumerate(link_unik):
                 if len(daftar_data) >= limit:
@@ -92,6 +100,7 @@ async def scrape_google_maps(
 
                     body_text = (await page.inner_text("body", timeout=NAME_TIMEOUT_MS)).lower()
                     if "tutup permanen" in body_text or "permanently closed" in body_text:
+                        dilewati["tutup permanen"] += 1
                         continue
 
                     try:
@@ -127,13 +136,16 @@ async def scrape_google_maps(
                         "query": query,
                     }
                     daftar_data.append(item)
-                except Exception:
+                except Exception as e:
+                    dilewati["error"] += 1
+                    print(f"[detail] gagal membuka tempat: {e!r:.200}", flush=True)
                     continue
 
                 # Di luar try supaya error saat menyimpan tidak tertelan diam-diam.
                 if on_item:
                     await on_item(item)
 
+            print(f"[detail] {len(daftar_data)} tempat diambil, dilewati: {dilewati}", flush=True)
             return daftar_data
         finally:
             await browser.close()
