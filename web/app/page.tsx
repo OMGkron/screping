@@ -42,6 +42,7 @@ export default function Home() {
     // Nunggu sampai ~2x estimasi waktu (minimal 10 menit), baru berhenti mantau di browser.
     // Proses di backend TIDAK ikut berhenti walau browser sudah nyerah nunggu.
     const maxAttempts = Math.max(120, Math.ceil((estimateTotalSeconds(l) * 2) / 5));
+    let lastCount = 0;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       await new Promise((r) => setTimeout(r, 5000));
@@ -49,26 +50,58 @@ export default function Home() {
 
       const res = await fetch(`/api/scrape/status?query=${encodeURIComponent(q)}`);
       const status = await res.json();
+      const count: number = status.count ?? 0;
+
+      // Backend menyimpan data satu per satu: tampilkan yang sudah masuk tanpa menunggu selesai.
+      if (count > lastCount) {
+        lastCount = count;
+        await fetchResults(q);
+      }
 
       if (status.status === "done") {
         setProgress(null);
         await fetchResults(q);
-        setSuccess(`Berhasil! ${status.count} data ditemukan untuk "${q}".`);
         localStorage.setItem(LAST_QUERY_KEY, q);
+        if (count === 0) {
+          setError(
+            `Scraping selesai tapi tidak ada data yang didapat untuk "${q}". Coba kata kunci lain atau ulangi beberapa saat lagi.`
+          );
+        } else {
+          setSuccess(`Berhasil! ${count} data tersimpan untuk "${q}".`);
+        }
         return;
       }
       if (status.status === "error") {
-        setError(`Scraping gagal: ${status.error ?? "unknown error"}`);
         setProgress(null);
+        await fetchResults(q);
+        setError(
+          `Scraping gagal: ${status.error ?? "unknown error"}` +
+            (count > 0 ? ` (${count} data sempat tersimpan dan ditampilkan di bawah.)` : "")
+        );
         return;
       }
-      setProgress(`Masih scraping, mohon tunggu... (sudah ${(attempt + 1) * 5} detik)`);
+      if (status.status === "unknown") {
+        // Backend tidak mengenal job ini lagi (misalnya backend di-restart di tengah jalan).
+        setProgress(null);
+        await fetchResults(q);
+        setError(
+          `Status scraping untuk "${q}" hilang, kemungkinan backend di-restart. Data yang sempat tersimpan ditampilkan di bawah.`
+        );
+        return;
+      }
+
+      const target = status.target ?? l;
+      setProgress(
+        `Masih scraping, mohon tunggu... ${count}/${target} data tersimpan (sudah ${(attempt + 1) * 5} detik)`
+      );
     }
 
     // Browser berhenti mantau, tapi proses di server kemungkinan masih jalan.
     setProgress(null);
+    await fetchResults(q);
+    localStorage.setItem(LAST_QUERY_KEY, q);
     setSuccess(
-      `Masih diproses di server (belum ketahuan browser). Coba klik "Lihat Data Tersimpan" beberapa menit lagi untuk cek hasilnya.`
+      `Scraping masih berjalan di server. Data yang sudah masuk ditampilkan di bawah; klik "Lihat Data Tersimpan" beberapa menit lagi untuk melihat sisanya.`
     );
   }
 

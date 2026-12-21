@@ -32,3 +32,6 @@ Thumbs.db
 
 # Claude Code internal state
 .claude/
+
+# Logs
+*.log

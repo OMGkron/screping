@@ -1,7 +1,14 @@
 import asyncio
+from typing import Awaitable, Callable, Optional
 from urllib.parse import quote_plus
 
 from playwright.async_api import async_playwright
+
+# Batas waktu (ms) untuk kolom yang boleh kosong. Default Playwright 30 detik membuat
+# setiap kolom yang tidak ada (misal telepon) menahan scraping selama 30 detik.
+FIELD_TIMEOUT_MS = 2000
+# Nama tempat (h1) biasanya muncul paling lambat, jadi diberi waktu sedikit lebih lama.
+NAME_TIMEOUT_MS = 10000
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 
@@ -17,9 +24,17 @@ def clean_text(text: str) -> str:
     return parts[-1] if parts else text.strip()
 
 
-async def scrape_google_maps(query: str, limit: int = 50, headless: bool = True) -> list[dict]:
+async def scrape_google_maps(
+    query: str,
+    limit: int = 50,
+    headless: bool = True,
+    on_item: Optional[Callable[[dict], Awaitable[None]]] = None,
+) -> list[dict]:
     """Scrape tempat dari Google Maps berdasarkan kata kunci. Return list of dict:
     {name, rating, address, phone, query}
+
+    on_item (opsional) dipanggil untuk setiap tempat begitu datanya didapat, supaya
+    pemanggil bisa menyimpan hasil sedikit demi sedikit, tidak menunggu semuanya selesai.
     """
     url = build_url(query)
 
@@ -67,30 +82,35 @@ async def scrape_google_maps(query: str, limit: int = 50, headless: bool = True)
                     link_unik.append(link)
 
             daftar_data = []
-            target_ambil = min(len(link_unik), limit)
 
-            for i in range(target_ambil):
+            for i, url_tempat in enumerate(link_unik):
+                if len(daftar_data) >= limit:
+                    break
                 try:
-                    await page.goto(link_unik[i], wait_until="commit", timeout=60000)
+                    await page.goto(url_tempat, wait_until="commit", timeout=60000)
                     await asyncio.sleep(3)
 
+                    body_text = (await page.inner_text("body", timeout=NAME_TIMEOUT_MS)).lower()
+                    if "tutup permanen" in body_text or "permanently closed" in body_text:
+                        continue
+
                     try:
-                        nama = await page.locator("h1.DUwDvf").inner_text()
+                        nama = await page.locator("h1.DUwDvf").inner_text(timeout=NAME_TIMEOUT_MS)
                     except Exception:
                         nama = "tidak ada nama"
                     try:
-                        alamat = await page.locator('button[data-item-id="address"]').inner_text()
+                        alamat = await page.locator('button[data-item-id="address"]').inner_text(timeout=FIELD_TIMEOUT_MS)
                         alamat = clean_text(alamat)
                     except Exception:
                         alamat = "tidak ada alamat"
                     try:
-                        telepon = await page.locator('button[data-item-id^="phone:tel:"]').inner_text()
+                        telepon = await page.locator('button[data-item-id^="phone:tel:"]').inner_text(timeout=FIELD_TIMEOUT_MS)
                         telepon = clean_text(telepon)
                     except Exception:
                         telepon = "tidak ada telepon"
                     try:
                         rating_element = page.locator("div.F7nice span").first
-                        rating = await rating_element.inner_text()
+                        rating = await rating_element.inner_text(timeout=FIELD_TIMEOUT_MS)
                     except Exception:
                         rating = "0.0"
 
@@ -99,15 +119,20 @@ async def scrape_google_maps(query: str, limit: int = 50, headless: bool = True)
                     except Exception:
                         rating_bersih = 0.0
 
-                    daftar_data.append({
+                    item = {
                         "name": nama,
                         "rating": rating_bersih,
                         "address": alamat,
                         "phone": telepon,
                         "query": query,
-                    })
+                    }
+                    daftar_data.append(item)
                 except Exception:
                     continue
+
+                # Di luar try supaya error saat menyimpan tidak tertelan diam-diam.
+                if on_item:
+                    await on_item(item)
 
             return daftar_data
         finally:

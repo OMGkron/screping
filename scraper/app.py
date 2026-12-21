@@ -1,3 +1,4 @@
+import asyncio
 import os
 
 from dotenv import load_dotenv
@@ -39,17 +40,35 @@ def health():
 
 
 async def run_scrape_job(query: str, limit: int):
-    jobs[query] = {"status": "running", "count": 0}
+    job = jobs[query]
+    # Kunci unik di tabel adalah (name, address): simpan tiap kombinasi sekali saja,
+    # supaya tempat yang muncul dua kali di Google Maps tidak bikin upsert gagal.
+    seen: set[tuple[str, str]] = set()
+
+    async def save_item(item: dict):
+        if item["name"] == "tidak ada nama":
+            return
+        key = (item["name"], item["address"])
+        if key in seen:
+            return
+        seen.add(key)
+
+        if supabase:
+            row = {**item, "source": "google_maps"}
+            # Client Supabase bersifat sinkron: jalankan di thread lain agar tidak
+            # menahan event loop (dan request /scrape/status tetap bisa dijawab).
+            await asyncio.to_thread(
+                lambda: supabase.table("businesses").upsert(row, on_conflict="name,address").execute()
+            )
+        job["count"] = len(seen)
+
     try:
-        data = await scrape_google_maps(query=query, limit=limit, headless=True)
-
-        if data and supabase:
-            rows = [{**d, "source": "google_maps"} for d in data]
-            supabase.table("businesses").upsert(rows, on_conflict="name,address").execute()
-
-        jobs[query] = {"status": "done", "count": len(data)}
+        await scrape_google_maps(query=query, limit=limit, headless=True, on_item=save_item)
+        job["status"] = "done"
     except Exception as e:
-        jobs[query] = {"status": "error", "error": str(e)}
+        # Data yang sudah tersimpan sebelum error tetap ada di Supabase.
+        job["status"] = "error"
+        job["error"] = str(e)
 
 
 @app.post("/scrape")
@@ -57,6 +76,13 @@ async def scrape(req: ScrapeRequest, background_tasks: BackgroundTasks):
     if not req.query.strip():
         raise HTTPException(status_code=400, detail="query tidak boleh kosong")
 
+    current = jobs.get(req.query)
+    if current and current["status"] == "running":
+        # Jangan jalankan dua browser untuk query yang sama: cukup pantau job yang sudah ada.
+        return {"status": "already_running", "query": req.query}
+
+    # Dicatat di sini (bukan di background task) supaya klik ganda yang cepat langsung tertolak.
+    jobs[req.query] = {"status": "running", "count": 0, "target": req.limit}
     background_tasks.add_task(run_scrape_job, req.query, req.limit)
     return {"status": "started", "query": req.query}
 
